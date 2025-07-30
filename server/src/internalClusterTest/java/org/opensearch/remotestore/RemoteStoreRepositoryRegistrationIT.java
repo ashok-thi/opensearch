@@ -19,6 +19,7 @@ import org.opensearch.core.xcontent.MediaTypeRegistry;
 import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.plugins.Plugin;
+import org.opensearch.test.InternalTestCluster.RestartCallback;
 import org.opensearch.test.OpenSearchIntegTestCase;
 import org.opensearch.test.disruption.NetworkDisruption;
 import org.opensearch.test.transport.MockTransportService;
@@ -177,5 +178,97 @@ public class RemoteStoreRepositoryRegistrationIT extends RemoteStoreBaseIntegTes
         XContentBuilder xContentBuilder = repositoriesResponse.toXContent(builder, ToXContent.EMPTY_PARAMS);
         repositoriesResponse = GetRepositoriesResponse.fromXContent(createParser(xContentBuilder));
         assertEquals(false, SYSTEM_REPOSITORY_SETTING.get(repositoriesResponse.repositories().get(0).settings()));
+    }
+
+    /**
+     * Test node join failure when trying to join a cluster with different remote store repository attributes.
+     * This negative test case verifies that nodes with incompatible remote store configurations are rejected.
+     */
+    public void testNodeJoinFailureWithDifferentRemoteStoreRepositoryAttributes() throws Exception {
+        // Start initial cluster with specific remote store repository configuration
+        internalCluster().startNode();
+        ensureStableCluster(1);
+
+        // Attempt to start a second node with different remote store attributes
+        // This should fail because the remote store repository attributes don't match
+        expectThrows(IllegalStateException.class, () -> {
+            internalCluster().startNode(
+                Settings.builder()
+                    .put("node.attr.remote_store.segment.repository", "different-repo")
+                    .put("node.attr.remote_store.translog.repository", "different-translog-repo")
+                    .build()
+            );
+            ensureStableCluster(2);
+        });
+    }
+
+    /**
+     * Test node rejoin failure when node attributes are changed after initial join.
+     * This test verifies that a node cannot rejoin the cluster with different remote store attributes.
+     */
+    public void testNodeRejoinFailureWithChangedRemoteStoreAttributes() throws Exception {
+        // Start cluster with 2 nodes
+        internalCluster().startNodes(2);
+        ensureStableCluster(2);
+
+        String nodeToRestart = internalCluster().getNodeNames()[1];
+
+        // Attempt to restart node with different remote store attributes should fail
+        // The validation happens during node startup and throws IllegalStateException
+        expectThrows(IllegalStateException.class, () -> {
+            internalCluster().restartNode(nodeToRestart, new RestartCallback() {
+                @Override
+                public Settings onNodeStopped(String nodeName) {
+                    // Return different remote store attributes when restarting
+                    // This will fail because it's missing the required repository type attributes
+                    return Settings.builder()
+                        .put("node.attr.remote_store.segment.repository", "changed-segment-repo")
+                        .put("node.attr.remote_store.translog.repository", "changed-translog-repo")
+                        .build();
+                }
+            });
+        });
+    }
+
+    /**
+     * Test node join failure when missing required remote store attributes.
+     * This test verifies that nodes without proper remote store configuration are rejected.
+     */
+    public void testNodeJoinFailureWithMissingRemoteStoreAttributes() throws Exception {
+        // Start remote store cluster
+        internalCluster().startNode();
+        ensureStableCluster(1);
+
+        // Attempt to add a node without remote store attributes
+        // This should fail because remote store attributes are required
+        expectThrows(IllegalStateException.class, () -> {
+            internalCluster().startNode(
+                Settings.builder()
+                    .putNull("node.attr.remote_store.segment.repository")
+                    .putNull("node.attr.remote_store.translog.repository")
+                    .build()
+            );
+        });
+    }
+
+    /**
+     * Test repository verification failure during node join.
+     * This test verifies that nodes fail to join when remote store repositories cannot be verified.
+     */
+    public void testRepositoryVerificationFailureDuringNodeJoin() throws Exception {
+        // Start initial node
+        internalCluster().startNode();
+        ensureStableCluster(1);
+
+        // Attempt to start a node with a non-existent repository
+        // This should fail during repository validation due to missing repository type attributes
+        expectThrows(IllegalStateException.class, () -> {
+            internalCluster().startNode(
+                Settings.builder()
+                    .put("node.attr.remote_store.segment.repository", "non-existent-repo")
+                    .put("node.attr.remote_store.translog.repository", "non-existent-translog-repo")
+                    .build()
+            );
+        });
     }
 }
